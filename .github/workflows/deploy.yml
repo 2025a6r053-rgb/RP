@@ -1,0 +1,57 @@
+name: Build & Deploy RoomiePay Flutter Web
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.x'
+          channel: 'stable'
+          cache: true
+
+      - name: Install Frontend Dependencies
+        run: |
+          cd frontend
+          flutter pub get
+
+      - name: Build Flutter Web (Production)
+        run: |
+          cd frontend
+          flutter build web --release --pwa-strategy=offline-first
+
+      # Optional: Deploy to Firebase Hosting (requires FIREBASE_SERVICE_ACCOUNT in GitHub Secrets)
+      - name: Deploy to Firebase Hosting
+        if: env.FIREBASE_SERVICE_ACCOUNT != ''
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: '${{ secrets.GITHUB_TOKEN }}'
+          firebaseServiceAccount: '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}'
+          channelId: live
+          projectId: roomiepay-app
+          entryPoint: frontend
+
+      # Archive artifacts for direct download/hosting
+      - name: Upload Web Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: roomiepay-web-bundle
+          path: frontend/build/web

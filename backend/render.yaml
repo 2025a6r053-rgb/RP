@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: roomiepay-backend
+    env: python
+    buildCommand: "pip install -r backend/requirements.txt"
+    startCommand: "uvicorn backend.main:app --host 0.0.0.0 --port $PORT"
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.8
+      - key: MONGODB_URI
+        sync: false
+      - key: DATABASE_NAME
+        value: roomiepay_db
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        value: "*"
