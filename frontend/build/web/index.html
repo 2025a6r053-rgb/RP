@@ -114,6 +114,42 @@
     <div class="spinner"></div>
   </div>
 
+  <script>
+    // Register PWA service worker for offline caching
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').then(
+          function (reg) {
+            console.log('[RoomiePay] PWA Service Worker registered:', reg.scope);
+          },
+          function (err) {
+            console.log('[RoomiePay] PWA Service Worker registration error:', err);
+          }
+        );
+      });
+    }
+
+    // Listen for PWA Install Prompt
+    let deferredPrompt = null;
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      window.pwaInstallAvailable = true;
+      console.log('[RoomiePay] App ready to install on Home Screen');
+    });
+
+    window.promptPwaInstall = async function () {
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        const choice = await deferredPrompt.userChoice;
+        deferredPrompt = null;
+        window.pwaInstallAvailable = false;
+        return choice.outcome;
+      }
+      return 'unavailable';
+    };
+  </script>
+
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
