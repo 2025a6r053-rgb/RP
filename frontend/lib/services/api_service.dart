@@ -21,7 +21,7 @@ class ApiService {
   static const String _legacyEnvBaseUrl = String.fromEnvironment('API_URL', defaultValue: '');
 
   // Production backend fallback URL (Render)
-  static String productionBaseUrl = 'https://roomiepay-backend.onrender.com';
+  static String productionBaseUrl = 'https://rp-ten-lovat.vercel.app';
 
   // Local development default URL
   static const String localDefaultBaseUrl = 'http://127.0.0.1:8000';
