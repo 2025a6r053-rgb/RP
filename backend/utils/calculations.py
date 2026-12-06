@@ -1,34 +1,74 @@
-from typing import List, Dict, Tuple
-from backend.schemas import DebtItem, CategorySpending, MemberSpending
+from typing import List, Dict, Tuple, Optional
+from backend.schemas import DebtItem
+
 
 def calculate_splits(
     amount: float,
     participants: List[str],
     split_type: str = "equal",
-    custom_shares: Dict[str, float] = None
+    custom_shares: Optional[Dict[str, float]] = None
 ) -> Dict[str, float]:
     """
-    Calculates the exact share of each participant.
+    Calculates the exact INR share of each participant.
+    Supports 'equal', 'exact' (or 'custom'), and 'percentage' split modes.
+    Raises ValueError if custom/percentage inputs do not sum accurately or contain negative values.
     """
+    if amount <= 0:
+        raise ValueError("Expense amount must be strictly greater than zero.")
     if not participants:
         return {}
 
-    if split_type == "equal" or not custom_shares:
+    mode = (split_type or "equal").strip().lower()
+
+    if mode == "equal" or not custom_shares:
         n = len(participants)
         share = round(amount / n, 2)
         shares = {p: share for p in participants}
-        
-        # Adjust remainder paisa on first participant
+
+        # Adjust remainder paisa on first participant so sum == amount exactly
         allocated_sum = round(sum(shares.values()), 2)
         diff = round(amount - allocated_sum, 2)
         if diff != 0:
             first_person = participants[0]
             shares[first_person] = round(shares[first_person] + diff, 2)
         return shares
-    else:
-        # Validate custom shares
-        shares = {p: round(custom_shares.get(p, 0.0), 2) for p in participants}
+
+    if mode == "percentage":
+        pct_map = {p: float(custom_shares.get(p, 0.0)) for p in participants}
+        for p, pct in pct_map.items():
+            if pct < 0:
+                raise ValueError(f"Percentage share for '{p}' cannot be negative.")
+        total_pct = round(sum(pct_map.values()), 2)
+        if abs(total_pct - 100.0) > 0.2:
+            raise ValueError(f"Percentage shares must sum to 100% (got {total_pct}%).")
+
+        shares = {p: round((amount * pct_map[p]) / 100.0, 2) for p in participants}
+        allocated_sum = round(sum(shares.values()), 2)
+        diff = round(amount - allocated_sum, 2)
+        if diff != 0:
+            # Apply rounding paisa adjustment to participant with largest share
+            largest_p = max(participants, key=lambda p: shares[p])
+            shares[largest_p] = round(shares[largest_p] + diff, 2)
         return shares
+
+    if mode in ("exact", "custom"):
+        shares = {p: round(float(custom_shares.get(p, 0.0)), 2) for p in participants}
+        for p, val in shares.items():
+            if val < 0:
+                raise ValueError(f"Exact share for '{p}' cannot be negative.")
+        allocated_sum = round(sum(shares.values()), 2)
+        diff = round(amount - allocated_sum, 2)
+        if abs(diff) > 0.5:
+            raise ValueError(
+                f"Exact split shares (₹{allocated_sum:.2f}) must equal total amount (₹{amount:.2f})."
+            )
+        if diff != 0:
+            first_person = participants[0]
+            shares[first_person] = round(shares[first_person] + diff, 2)
+        return shares
+
+    raise ValueError(f"Unsupported split_type '{split_type}'. Expected 'equal', 'exact', or 'percentage'.")
+
 
 def calculate_pairwise_debts(balances: Dict[str, float]) -> List[DebtItem]:
     """
@@ -36,16 +76,19 @@ def calculate_pairwise_debts(balances: Dict[str, float]) -> List[DebtItem]:
     Given net balances (where positive = owed money, negative = owes money),
     minimizes the number of transactions needed to settle all debts.
     """
-    # Separate into debtors (owes money, balance < 0) and creditors (gets money, balance > 0)
     debtors = []
     creditors = []
 
     for member, bal in balances.items():
-        val = round(bal, 2)
+        val = round(float(bal), 2)
         if val < -0.01:
-            debtors.append([member, -val])  # amount they owe as positive
+            debtors.append([member, -val])
         elif val > 0.01:
-            creditors.append([member, val])  # amount they are owed
+            creditors.append([member, val])
+
+    # Sort descending so largest debts settle first
+    debtors.sort(key=lambda x: x[1], reverse=True)
+    creditors.sort(key=lambda x: x[1], reverse=True)
 
     debts: List[DebtItem] = []
 
@@ -55,8 +98,7 @@ def calculate_pairwise_debts(balances: Dict[str, float]) -> List[DebtItem]:
         debtor_name, debit = debtors[i]
         creditor_name, credit = creditors[j]
 
-        settled_amt = min(debit, credit)
-        settled_amt = round(settled_amt, 2)
+        settled_amt = round(min(debit, credit), 2)
 
         if settled_amt > 0:
             debts.append(
@@ -67,8 +109,8 @@ def calculate_pairwise_debts(balances: Dict[str, float]) -> List[DebtItem]:
                 )
             )
 
-        debtors[i][1] -= settled_amt
-        creditors[j][1] -= settled_amt
+        debtors[i][1] = round(debtors[i][1] - settled_amt, 2)
+        creditors[j][1] = round(creditors[j][1] - settled_amt, 2)
 
         if debtors[i][1] <= 0.01:
             i += 1
@@ -76,6 +118,7 @@ def calculate_pairwise_debts(balances: Dict[str, float]) -> List[DebtItem]:
             j += 1
 
     return debts
+
 
 def generate_savings_insights(
     category_totals: Dict[str, float],
@@ -96,48 +139,40 @@ def generate_savings_insights(
             "Healthy"
         )
 
-    # Check for categories with high spending ratio (> 30% or dominant)
     for cat, amt in category_totals.items():
-        percentage = (amt / total_spent) * 100
-        cat_lower = cat.lower()
+        ratio = (amt / total_spent) * 100
+        if ratio > 35.0 or (cat.lower() in ["swiggy", "zomato", "food"] and amt > 1500):
+            overspending.append(f"{cat} (₹{amt:,.0f} • {ratio:.1f}%)")
 
-        if percentage >= 35:
-            overspending.append(cat)
+    swiggy_zomato = category_totals.get("Swiggy", 0.0) + category_totals.get("Zomato", 0.0)
+    if swiggy_zomato > 1200:
+        suggestions.append(
+            f"Food delivery (Swiggy/Zomato) reached ₹{swiggy_zomato:,.0f}. "
+            "Try pooling lunch tiffins or cooking snacks twice a week to save ~₹800/month!"
+        )
 
-        if "swiggy" in cat_lower or "zomato" in cat_lower or "food" in cat_lower or "delivery" in cat_lower:
-            if percentage >= 25:
-                suggestions.append(
-                    f"Food delivery ({cat}) is {percentage:.1f}% of your budget (₹{amt:,.2f}). "
-                    "Ordering meal combos together or cooking 2-3 nights a week could save your flat ~₹2,500/month."
-                )
-        elif "blinkit" in cat_lower or "instamart" in cat_lower or "zepto" in cat_lower:
-            if amt > 1200 or percentage >= 20:
-                suggestions.append(
-                    f"Frequent instant grocery runs ({cat}) incur repeat surge/delivery fees. "
-                    "Try making a consolidated weekly roomie grocery list to save on delivery fees and bulk discounts."
-                )
-        elif "wi-fi" in cat_lower or "wifi" in cat_lower or "internet" in cat_lower:
-            if amt > 1200:
-                suggestions.append(
-                    f"Wi-Fi bill is ₹{amt:,.2f}. Check if an annual or quarterly broadband plan offers free OTT or discounted monthly rates."
-                )
-        elif "electricity" in cat_lower or "power" in cat_lower:
-            if percentage >= 20:
-                suggestions.append(
-                    f"Electricity represents {percentage:.1f}% of room spend. Switching off geysers and ACs during daytime peak tariffs can trim this bill by 15-20%."
-                )
+    blinkit_instamart = category_totals.get("Blinkit", 0.0) + category_totals.get("Instamart", 0.0)
+    if blinkit_instamart > 600:
+        suggestions.append(
+            "Frequent instant-commerce orders incur extra handling/delivery fees. "
+            "Consider a weekly shared BigBasket/DMart run for staples (milk, bread, Maggie)."
+        )
+
+    wifi_amt = category_totals.get("Airtel Wi-Fi", 0.0) + category_totals.get("Wi-Fi", 0.0)
+    if wifi_amt > 2000:
+        suggestions.append(
+            "Quarterly fiber recharge logged — remember to verify cashback offers on GPay/PhonePe bills."
+        )
 
     if not suggestions:
         suggestions.append(
-            "Expenses look well-balanced across categories! Keep tracking daily roommate splits to stay within your survival budget."
+            "Great job Roomies! Your flat spending is well-balanced across shared essentials."
         )
 
-    # Budget health categorization
-    if len(overspending) >= 2 or (category_totals.get("Swiggy", 0) + category_totals.get("Zomato", 0)) / total_spent > 0.45:
-        budget_health = "Critical Alert (High Food & Delivery Expenses)"
+    budget_health = "Healthy"
+    if len(overspending) >= 2:
+        budget_health = "Warning: High Discretionary Spend"
     elif len(overspending) == 1:
-        budget_health = "Moderate (Watch dominant category)"
-    else:
-        budget_health = "Excellent & Balanced"
+        budget_health = "Moderate"
 
     return overspending, suggestions, budget_health

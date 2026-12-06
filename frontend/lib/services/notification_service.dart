@@ -33,12 +33,12 @@ class NotificationService {
     if (upiId != null && upiId.isNotEmpty) {
       buffer.writeln('📲 *Pay via UPI ID:* `$upiId`');
     }
-    buffer.writeln('🌐 *Open RoomiePay Web App:* https://roomiepay-app.web.app');
+    buffer.writeln('🌐 *Open RoomiePay Web App:* https://roomiepay.vercel.app');
 
     return buffer.toString();
   }
 
-  /// Sends bill split alert directly to WhatsApp or copies to clipboard
+  /// Sends bill split alert directly to WhatsApp or copies safely to clipboard (Web & Mobile safe)
   static Future<void> shareDuesToWhatsApp({
     required BuildContext context,
     required String groupName,
@@ -53,17 +53,22 @@ class NotificationService {
       upiId: upiId,
     );
 
-    // 1. Copy formatted text to Clipboard
-    await Clipboard.setData(ClipboardData(text: text));
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } catch (e) {
+      debugPrint('[NotificationService] Clipboard warning: $e');
+    }
 
-    // 2. Launch WhatsApp URL
     final encoded = Uri.encodeComponent(text);
     final whatsappUrl = Uri.parse('https://wa.me/?text=$encoded');
 
     bool launched = false;
     try {
       if (await canLaunchUrl(whatsappUrl)) {
-        launched = await launchUrl(whatsappUrl, mode: LaunchMode.externalApplication);
+        launched = await launchUrl(
+          whatsappUrl,
+          mode: kIsWeb ? LaunchMode.platformDefault : LaunchMode.externalApplication,
+        );
       }
     } catch (e) {
       debugPrint('[NotificationService] Error launching WhatsApp: $e');
@@ -86,14 +91,14 @@ class NotificationService {
             ),
           ],
         ),
-        backgroundColor: const Color(0xFF25D366), // WhatsApp Green
+        backgroundColor: const Color(0xFF25D366),
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 4),
       ),
     );
   }
 
-  /// Send individual payment reminder to a specific roommate (e.g., Nuha)
+  /// Send individual payment reminder to a specific roommate
   static Future<void> remindSpecificRoomie({
     required BuildContext context,
     required String roomieName,
@@ -107,7 +112,11 @@ class NotificationService {
         '($forItem).\n\nYou can pay directly to my UPI ID: $upiId\n'
         'Thank you! 🙏✨';
 
-    await Clipboard.setData(ClipboardData(text: message));
+    try {
+      await Clipboard.setData(ClipboardData(text: message));
+    } catch (e) {
+      debugPrint('[NotificationService] Clipboard warning: $e');
+    }
 
     final cleanPhone = phone?.replaceAll(RegExp(r'[^\d]'), '') ?? '';
     final url = cleanPhone.isNotEmpty
@@ -116,25 +125,39 @@ class NotificationService {
 
     try {
       if (await canLaunchUrl(url)) {
-        await launchUrl(url, mode: LaunchMode.externalApplication);
+        await launchUrl(
+          url,
+          mode: kIsWeb ? LaunchMode.platformDefault : LaunchMode.externalApplication,
+        );
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[NotificationService] URL launch skipped on platform: $e');
+    }
 
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Payment reminder for $roomieName copied & WhatsApp opened!'),
+        content: Text('Payment reminder for $roomieName copied to clipboard!'),
         behavior: SnackBarBehavior.floating,
       ),
     );
   }
 
-  /// Triggers a browser/system push notification alert
+  /// Triggers an in-app/PWA notification safely across Web and Mobile without dart:io crashes
   static Future<void> triggerExpenseNotification({
+    BuildContext? context,
     required String title,
     required String body,
   }) async {
-    // In Flutter Web, we can show browser notification if supported
-    debugPrint('[NotificationService] PWA Notification: $title - $body');
+    debugPrint('[NotificationService] Notification: $title - $body');
+    if (context != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$title: $body'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
   }
 }

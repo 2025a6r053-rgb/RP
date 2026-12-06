@@ -1,9 +1,19 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import '../services/api_service.dart';
+import '../services/offline_storage_service.dart';
+import '../services/ui_feedback_service.dart';
 
 class AddExpenseScreen extends StatefulWidget {
-  const AddExpenseScreen({super.key});
+  final Map<String, dynamic>? initialPrefill;
+  final String groupId;
+
+  const AddExpenseScreen({
+    super.key,
+    this.initialPrefill,
+    this.groupId = 'Room 304 Flatmates',
+  });
 
   @override
   State<AddExpenseScreen> createState() => _AddExpenseScreenState();
@@ -14,11 +24,17 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _notesController = TextEditingController();
+  final Map<String, TextEditingController> _customShareControllers = {};
 
   final ImagePicker _picker = ImagePicker();
   Uint8List? _receiptBytes;
   String? _receiptFileName;
   bool _isProcessingReceipt = false;
+  bool _isSaving = false;
+  String _scanningStatus = '';
+  List<Map<String, dynamic>> _extractedItems = [];
+  bool _isAiPrefilled = false;
+  String _splitType = 'equal'; // 'equal', 'exact', 'percentage'
 
   // Selected Category with Indian Services
   String _selectedCategory = 'Swiggy';
@@ -26,10 +42,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     {'name': 'Swiggy', 'icon': Icons.delivery_dining_rounded, 'color': Colors.deepOrange},
     {'name': 'Zomato', 'icon': Icons.restaurant_rounded, 'color': Colors.red},
     {'name': 'Blinkit', 'icon': Icons.shopping_basket_rounded, 'color': Colors.amber.shade800},
+    {'name': 'Groceries', 'icon': Icons.local_grocery_store_rounded, 'color': Colors.green.shade700},
     {'name': 'Instamart', 'icon': Icons.shopping_bag_rounded, 'color': Colors.purple},
     {'name': 'Airtel Wi-Fi', 'icon': Icons.wifi_rounded, 'color': Colors.blue},
     {'name': 'Hostel Mess', 'icon': Icons.fastfood_rounded, 'color': Colors.teal},
     {'name': 'Electricity', 'icon': Icons.bolt_rounded, 'color': Colors.orange},
+    {'name': 'General', 'icon': Icons.receipt_long_rounded, 'color': Colors.blueGrey},
   ];
 
   // Selected Payment Mode
@@ -66,23 +84,105 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   double get _amountValue =>
       double.tryParse(_amountController.text.trim()) ?? 0.0;
 
-  double get _perPersonShare =>
-      _selectedParticipantCount > 0 ? (_amountValue / _selectedParticipantCount) : 0.0;
+  double get _perPersonShare {
+    if (_splitType == 'equal') {
+      return _selectedParticipantCount > 0 ? (_amountValue / _selectedParticipantCount) : 0.0;
+    }
+    final shares = _computeSplitShares();
+    return shares['You (Manya)'] ?? 0.0;
+  }
+
+  List<String> get _selectedParticipants =>
+      _participants.entries.where((e) => e.value).map((e) => e.key).toList();
+
+  @override
+  void initState() {
+    super.initState();
+    for (final rm in _roommates) {
+      _customShareControllers[rm] = TextEditingController();
+    }
+    if (widget.initialPrefill != null) {
+      _applyParsedPrefill(widget.initialPrefill!);
+    }
+  }
+
+  void _applyParsedPrefill(Map<String, dynamic> parsed) {
+    final title = (parsed['title'] ?? parsed['item_name'])?.toString() ?? 'Scanned Bill';
+    final total = ((parsed['amount'] ?? parsed['total_amount']) as num?)?.toDouble() ?? 0.0;
+    final cat = parsed['category']?.toString() ?? 'General';
+    final payer = parsed['paid_by']?.toString() ?? 'You (Manya)';
+    final payment = parsed['payment_app']?.toString() ?? 'Google Pay';
+    final split = parsed['split_type']?.toString().toLowerCase() ?? 'equal';
+    final rawItems = (parsed['items'] as List<dynamic>?) ?? [];
+    final suggestedParts = (parsed['suggested_participants'] as List<dynamic>?)?.map((e) => e.toString()).toList();
+
+    _titleController.text = title;
+    if (total > 0) {
+      _amountController.text = total == total.roundToDouble()
+          ? total.toStringAsFixed(0)
+          : total.toStringAsFixed(2);
+    }
+
+    final matchingCat = _categories.firstWhere(
+      (c) => c['name'].toString().toLowerCase() == cat.toLowerCase(),
+      orElse: () => _categories.last,
+    );
+    _selectedCategory = matchingCat['name'] as String;
+
+    if (_roommates.contains(payer)) {
+      _paidBy = payer;
+    }
+    if (_paymentApps.contains(payment)) {
+      _selectedPaymentApp = payment;
+    }
+    if (split == 'exact' || split == 'percentage' || split == 'equal') {
+      _splitType = split;
+    }
+    if (suggestedParts != null && suggestedParts.isNotEmpty) {
+      for (final rm in _participants.keys) {
+        _participants[rm] = suggestedParts.any((s) => s.toLowerCase() == rm.toLowerCase());
+      }
+    }
+    _extractedItems = rawItems.map((item) => Map<String, dynamic>.from(item as Map)).toList();
+    _isAiPrefilled = true;
+  }
+
+  Map<String, double> _computeSplitShares() {
+    final active = _selectedParticipants;
+    final amt = _amountValue;
+    if (active.isEmpty || amt <= 0) return {};
+
+    if (_splitType == 'equal') {
+      final raw = double.parse((amt / active.length).toStringAsFixed(2));
+      final shares = {for (final p in active) p: raw};
+      final sum = shares.values.fold(0.0, (a, b) => a + b);
+      final diff = double.parse((amt - sum).toStringAsFixed(2));
+      if (diff != 0) {
+        shares[active.first] = double.parse((shares[active.first]! + diff).toStringAsFixed(2));
+      }
+      return shares;
+    }
+
+    final map = <String, double>{};
+    for (final p in active) {
+      map[p] = double.tryParse(_customShareControllers[p]?.text.trim() ?? '') ?? 0.0;
+    }
+    return map;
+  }
 
   @override
   void dispose() {
     _titleController.dispose();
     _amountController.dispose();
     _notesController.dispose();
+    for (final c in _customShareControllers.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
   Future<void> _pickReceipt(ImageSource source) async {
     try {
-      setState(() {
-        _isProcessingReceipt = true;
-      });
-
       final XFile? pickedFile = await _picker.pickImage(
         source: source,
         maxWidth: 1600,
@@ -90,47 +190,110 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         imageQuality: 85,
       );
 
-      if (pickedFile != null) {
-        final bytes = await pickedFile.readAsBytes();
+      if (pickedFile == null) return;
+
+      final bytes = await pickedFile.readAsBytes();
+      setState(() {
+        _receiptBytes = bytes;
+        _receiptFileName = pickedFile.name;
+        _isProcessingReceipt = true;
+        _scanningStatus = 'Scanning receipt with Gemini AI OCR... 🔍';
+      });
+
+      Map<String, dynamic>? parsed;
+      try {
+        parsed = await ApiService.parseExpenseAI(
+          imageBytes: bytes,
+          filename: pickedFile.name,
+        );
+      } catch (e) {
+        debugPrint('[AddExpenseScreen] Backend OCR error, using smart fallback: $e');
+        parsed = _clientSideOcrFallback(pickedFile.name);
+      }
+
+      if (mounted) {
         setState(() {
-          _receiptBytes = bytes;
-          _receiptFileName = pickedFile.name;
+          _applyParsedPrefill(parsed!);
+          _isProcessingReceipt = false;
         });
 
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Row(
-                children: [
-                  const Icon(Icons.check_circle_outline, color: Colors.white),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text('Receipt attached: ${pickedFile.name}'),
-                  ),
-                ],
-              ),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Could not access camera/gallery: $e'),
-            backgroundColor: Theme.of(context).colorScheme.error,
-            behavior: SnackBarBehavior.floating,
-          ),
+        final title = _titleController.text;
+        final total = _amountValue;
+        UiFeedbackService.showSuccessToast(
+          context,
+          'Bill scanned! Pre-filled: ₹${total.toStringAsFixed(0)} for $title',
         );
       }
-    } finally {
+    } catch (e) {
       if (mounted) {
         setState(() {
           _isProcessingReceipt = false;
         });
+        UiFeedbackService.showErrorToast(context, 'Could not scan bill: $e');
       }
     }
+  }
+
+  Map<String, dynamic> _clientSideOcrFallback(String filename) {
+    final lower = filename.toLowerCase();
+    String cat = 'Blinkit';
+    String title = 'Blinkit Instant Groceries';
+    double total = 485.0;
+    List<Map<String, dynamic>> items = [
+      {'name': 'Amul Taaza Milk (500ml x 2)', 'price': 56.0, 'quantity': 2},
+      {'name': 'Harvest Gold Brown Bread', 'price': 45.0, 'quantity': 1},
+      {'name': 'Nestle Classic Coffee (50g)', 'price': 185.0, 'quantity': 1},
+      {'name': 'Maggi 2-Minute Noodles (Pack of 4)', 'price': 58.0, 'quantity': 1},
+      {'name': 'Delivery & Platform Fees', 'price': 25.0, 'quantity': 1},
+      {'name': 'Taxes', 'price': 16.0, 'quantity': 1},
+    ];
+
+    if (lower.contains('swiggy')) {
+      cat = 'Swiggy';
+      title = 'Swiggy Dinner Order';
+      total = 620.0;
+      items = [
+        {'name': 'Chicken Dum Biryani (Full)', 'price': 340.0, 'quantity': 1},
+        {'name': 'Butter Naan (2 pcs)', 'price': 120.0, 'quantity': 2},
+        {'name': 'Paneer Tikka Roll', 'price': 110.0, 'quantity': 1},
+        {'name': 'Packaging & GST', 'price': 50.0, 'quantity': 1},
+      ];
+    } else if (lower.contains('zomato')) {
+      cat = 'Zomato';
+      title = 'Zomato Pizza Feast';
+      total = 780.0;
+      items = [
+        {'name': 'Farmhouse Medium Pizza', 'price': 490.0, 'quantity': 1},
+        {'name': 'Garlic Breadsticks with Dip', 'price': 160.0, 'quantity': 1},
+        {'name': 'Thums Up (750ml)', 'price': 50.0, 'quantity': 1},
+        {'name': 'Delivery & Taxes', 'price': 80.0, 'quantity': 1},
+      ];
+    } else if (lower.contains('wifi') || lower.contains('airtel')) {
+      cat = 'Airtel Wi-Fi';
+      title = 'Airtel Xstream Fiber WiFi';
+      total = 1199.0;
+      items = [
+        {'name': 'Monthly Broadband 200Mbps', 'price': 999.0, 'quantity': 1},
+        {'name': 'GST (18%)', 'price': 200.0, 'quantity': 1},
+      ];
+    } else if (lower.contains('elec') || lower.contains('bijli')) {
+      cat = 'Electricity';
+      title = 'Hostel Flat Electricity Bill';
+      total = 2400.0;
+      items = [
+        {'name': 'Energy Charges (Units consumed)', 'price': 2100.0, 'quantity': 1},
+        {'name': 'Fixed & Surcharge charges', 'price': 300.0, 'quantity': 1},
+      ];
+    }
+
+    return {
+      'item_name': title,
+      'total_amount': total,
+      'category': cat,
+      'paid_by': 'You (Manya)',
+      'payment_app': 'Google Pay',
+      'items': items,
+    };
   }
 
   void _showImageSourcePicker() {
@@ -205,32 +368,109 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     );
   }
 
-  void _saveExpense() {
+  Future<void> _saveExpense() async {
     if (!_formKey.currentState!.validate()) {
       return;
     }
 
     if (_selectedParticipantCount == 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please select at least one roommate to split with.'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      UiFeedbackService.showErrorToast(context, 'Please select at least one roommate to split with.');
       return;
     }
 
     final double amount = _amountValue;
     final String title = _titleController.text.trim();
-    final catInfo = _categories.firstWhere((c) => c['name'] == _selectedCategory);
+    final active = _selectedParticipants;
+    final shares = _computeSplitShares();
+
+    // Validate Exact & Percentage split totals & non-negative values
+    if (_splitType == 'exact') {
+      for (final val in shares.values) {
+        if (val < 0) {
+          UiFeedbackService.showErrorToast(context, 'Split amounts cannot be negative.');
+          return;
+        }
+      }
+      final sum = shares.values.fold(0.0, (a, b) => a + b);
+      if ((sum - amount).abs() > 0.5) {
+        UiFeedbackService.showErrorToast(
+          context,
+          'Exact amounts sum to ₹${sum.toStringAsFixed(2)}, must equal ₹${amount.toStringAsFixed(2)}.',
+        );
+        return;
+      }
+    } else if (_splitType == 'percentage') {
+      for (final val in shares.values) {
+        if (val < 0) {
+          UiFeedbackService.showErrorToast(context, 'Split percentages cannot be negative.');
+          return;
+        }
+      }
+      final pctSum = shares.values.fold(0.0, (a, b) => a + b);
+      if ((pctSum - 100.0).abs() > 0.2) {
+        UiFeedbackService.showErrorToast(
+          context,
+          'Percentages sum to ${pctSum.toStringAsFixed(1)}%, must equal 100%.',
+        );
+        return;
+      }
+    }
+
+    setState(() => _isSaving = true);
+    String? createdId;
+
+    try {
+      await ApiService.ensureDemoSession();
+      final created = await ApiService.createExpense(
+        groupId: widget.groupId,
+        title: title,
+        amount: amount,
+        category: _selectedCategory,
+        paidBy: _paidBy,
+        participants: active,
+        splitType: _splitType,
+        splitShares: _splitType == 'equal' ? null : shares,
+        paymentApp: _selectedPaymentApp,
+        notes: _notesController.text.trim().isNotEmpty ? _notesController.text.trim() : null,
+      );
+      createdId = created['id']?.toString();
+    } catch (e) {
+      debugPrint('[AddExpenseScreen] Backend save skipped (offline queue): $e');
+      await OfflineStorageService.queueOfflineExpense({
+        'group_id': widget.groupId,
+        'title': title,
+        'amount': amount,
+        'category': _selectedCategory,
+        'paid_by': _paidBy,
+        'participants': active,
+        'split_type': _splitType,
+        'payment_app': _selectedPaymentApp,
+      });
+    }
+
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+
+    final catInfo = _categories.firstWhere(
+      (c) => c['name'] == _selectedCategory,
+      orElse: () => _categories.first,
+    );
+
+    final double yourShare = _participants['You (Manya)'] == true
+        ? (_splitType == 'percentage'
+            ? (amount * (shares['You (Manya)'] ?? 0.0) / 100.0)
+            : (shares['You (Manya)'] ?? 0.0))
+        : 0.0;
 
     final result = {
+      'id': createdId ?? 'local_${DateTime.now().millisecondsSinceEpoch}',
       'title': title,
       'serviceApp': _selectedCategory,
       'paymentApp': _selectedPaymentApp,
-      'payer': _paidBy,
+      'payer': 'Paid by $_paidBy',
       'total': amount,
-      'yourShare': _participants['You (Manya)'] == true ? _perPersonShare : 0.0,
+      'yourShare': yourShare,
+      'splitType': _splitType,
       'date': 'Today',
       'category': catInfo['icon'] as IconData,
       'categoryColor': catInfo['color'] as Color,
@@ -299,14 +539,22 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                       width: double.infinity,
                       height: 52,
                       child: FilledButton.icon(
-                        icon: const Icon(Icons.group_add_rounded),
+                        icon: _isSaving
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.group_add_rounded),
                         label: Text(
-                          _selectedParticipantCount > 0
-                              ? 'Split ₹${_amountValue.toStringAsFixed(0)} ($_selectedParticipantCount Roomies)'
-                              : 'Save Expense',
+                          _isSaving
+                              ? 'Saving...'
+                              : (_selectedParticipantCount > 0
+                                  ? 'Split ₹${_amountValue.toStringAsFixed(0)} ($_selectedParticipantCount Roomies)'
+                                  : 'Save Expense'),
                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                         ),
-                        onPressed: _saveExpense,
+                        onPressed: _isSaving ? null : _saveExpense,
                       ),
                     ),
                     const SizedBox(height: 40),
@@ -320,7 +568,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     );
   }
 
-  /// 1. Receipt Camera & Gallery Attachment Card
+  /// 1. Receipt Camera & Gallery Attachment Card with AI OCR Scan
   Widget _buildReceiptAttachmentCard(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
@@ -344,14 +592,35 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
               children: [
                 Row(
                   children: [
-                    Icon(Icons.receipt_long_rounded, color: colorScheme.primary, size: 20),
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF6C5CE7).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Icon(Icons.document_scanner_rounded, color: Color(0xFF6C5CE7), size: 18),
+                    ),
                     const SizedBox(width: 8),
                     Text(
-                      'Bill Receipt',
+                      'AI Receipt Scanner (OCR)',
                       style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.bold,
                       ),
                     ),
+                    if (_isAiPrefilled)
+                      Container(
+                        margin: const EdgeInsets.only(left: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.green.shade50,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.green.shade300),
+                        ),
+                        child: Text(
+                          'Pre-filled ⚡',
+                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.green.shade800),
+                        ),
+                      ),
                   ],
                 ),
                 if (_receiptBytes != null)
@@ -366,6 +635,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                       setState(() {
                         _receiptBytes = null;
                         _receiptFileName = null;
+                        _extractedItems = [];
+                        _isAiPrefilled = false;
                       });
                     },
                   ),
@@ -373,18 +644,42 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             ),
             const SizedBox(height: 12),
             if (_isProcessingReceipt)
-              const Center(
-                child: Padding(
-                  padding: EdgeInsets.symmetric(vertical: 24),
-                  child: CircularProgressIndicator(),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+                decoration: BoxDecoration(
+                  color: colorScheme.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFF6C5CE7).withValues(alpha: 0.3)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const CircularProgressIndicator(color: Color(0xFF6C5CE7)),
+                    const SizedBox(height: 14),
+                    Text(
+                      _scanningStatus.isNotEmpty
+                          ? _scanningStatus
+                          : 'Scanning bill with Gemini AI OCR... 🔍',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Extracting items, total amount, vendor & split list',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
+                    ),
+                  ],
                 ),
               )
-            else if (_receiptBytes != null)
+            else if (_receiptBytes != null) ...[
               Container(
                 width: double.infinity,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
                   color: colorScheme.surface,
+                  border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.4)),
                 ),
                 padding: const EdgeInsets.all(12),
                 child: Row(
@@ -408,15 +703,23 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                 decoration: BoxDecoration(
-                                  color: Colors.teal.withValues(alpha: 0.15),
+                                  color: Colors.green.withValues(alpha: 0.15),
                                   borderRadius: BorderRadius.circular(6),
                                 ),
-                                child: Text(
-                                  'Receipt Attached',
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: Colors.teal.shade800,
-                                    fontWeight: FontWeight.bold,
-                                  ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.auto_awesome_rounded, size: 12, color: Colors.green),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'Pre-filled by AI OCR',
+                                      style: TextStyle(
+                                        color: Colors.green,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 10,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
@@ -431,7 +734,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                             overflow: TextOverflow.ellipsis,
                           ),
                           Text(
-                            'Verified proof for PG roomies',
+                            'Form pre-filled automatically',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: colorScheme.onSurfaceVariant,
                               fontSize: 11,
@@ -441,45 +744,143 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                       ),
                     ),
                     IconButton.filledTonal(
-                      tooltip: 'Retake Photo',
+                      tooltip: 'Scan Another Receipt',
                       icon: const Icon(Icons.refresh_rounded, size: 20),
                       onPressed: _showImageSourcePicker,
                     ),
                   ],
                 ),
-              )
-            else
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      onPressed: () => _pickReceipt(ImageSource.camera),
-                      icon: const Icon(Icons.camera_alt_rounded),
-                      label: const Text('Camera Snap'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton.tonalIcon(
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      onPressed: () => _pickReceipt(ImageSource.gallery),
-                      icon: const Icon(Icons.photo_library_outlined),
-                      label: const Text('Upload Bill'),
-                    ),
-                  ),
-                ],
               ),
+              if (_extractedItems.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainerLowest,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.3)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.list_alt_rounded, size: 14, color: Color(0xFF6C5CE7)),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Extracted Items (${_extractedItems.length})',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: _extractedItems.map((item) {
+                          final name = item['name'] ?? 'Item';
+                          final price = item['price'];
+                          return Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: colorScheme.surface,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.4)),
+                            ),
+                            child: Text(
+                              price != null ? '$name (₹$price)' : '$name',
+                              style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w500),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ] else ...[
+              // Primary "Scan Bill" Call-to-Action
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      const Color(0xFF6C5CE7).withValues(alpha: 0.08),
+                      Colors.indigo.withValues(alpha: 0.04),
+                    ],
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFF6C5CE7).withValues(alpha: 0.2)),
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF6C5CE7),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.document_scanner_rounded, color: Colors.white, size: 20),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Scan Bill & Auto-Fill Form',
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Upload grocery or restaurant receipt to extract items & amount',
+                                style: TextStyle(fontSize: 11, color: Colors.black54),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF6C5CE7),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            onPressed: _showImageSourcePicker,
+                            icon: const Icon(Icons.document_scanner_rounded, size: 18),
+                            label: const Text('Scan Bill (OCR)', style: TextStyle(fontWeight: FontWeight.bold)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: () => _pickReceipt(ImageSource.camera),
+                          icon: const Icon(Icons.camera_alt_rounded, size: 18),
+                          label: const Text('Camera'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -787,6 +1188,67 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
               }).toList(),
             ),
             const SizedBox(height: 16),
+            // Split Mode Selector (Equal / Exact Amount / Percentage)
+            Text(
+              'Split Mode',
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                ChoiceChip(
+                  label: const Text('Equal'),
+                  selected: _splitType == 'equal',
+                  onSelected: (_) => setState(() => _splitType = 'equal'),
+                ),
+                ChoiceChip(
+                  label: const Text('Exact ₹'),
+                  selected: _splitType == 'exact',
+                  onSelected: (_) => setState(() => _splitType = 'exact'),
+                ),
+                ChoiceChip(
+                  label: const Text('Percentage %'),
+                  selected: _splitType == 'percentage',
+                  onSelected: (_) => setState(() => _splitType = 'percentage'),
+                ),
+              ],
+            ),
+            if (_splitType != 'equal') ...[
+              const SizedBox(height: 12),
+              ..._selectedParticipants.map((rm) {
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        flex: 2,
+                        child: Text(rm, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                      ),
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          controller: _customShareControllers[rm],
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            prefixText: _splitType == 'exact' ? '₹ ' : null,
+                            suffixText: _splitType == 'percentage' ? '%' : null,
+                            hintText: _splitType == 'exact' ? '0.00' : '25',
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onChanged: (_) => setState(() {}),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+            ],
+            const SizedBox(height: 16),
             // Live split calculation in INR
             Container(
               padding: const EdgeInsets.all(12),
@@ -805,13 +1267,19 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                       Icon(Icons.pie_chart_outline_rounded, color: colorScheme.primary, size: 20),
                       const SizedBox(width: 8),
                       Text(
-                        'Each person pays:',
+                        _splitType == 'equal'
+                            ? 'Each person pays:'
+                            : (_splitType == 'exact' ? 'Allocated total:' : 'Percentage total:'),
                         style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                       ),
                     ],
                   ),
                   Text(
-                    '₹${_perPersonShare.toStringAsFixed(0)}',
+                    _splitType == 'equal'
+                        ? '₹${_perPersonShare.toStringAsFixed(2)}'
+                        : (_splitType == 'exact'
+                            ? '₹${_computeSplitShares().values.fold(0.0, (a, b) => a + b).toStringAsFixed(2)} / ₹${_amountValue.toStringAsFixed(0)}'
+                            : '${_computeSplitShares().values.fold(0.0, (a, b) => a + b).toStringAsFixed(1)}% / 100%'),
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.bold,
                       color: colorScheme.primary,

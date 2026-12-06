@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import logging
@@ -74,9 +75,12 @@ class GeminiAIService:
                 if prompt_hint:
                     system_prompt += f"\nUser extra context: {prompt_hint}"
 
-                # Query Gemini model
+                # Query Gemini model with timeout so offline/sandbox falls back promptly
                 model = genai.GenerativeModel("gemini-1.5-flash")
-                response = await model.generate_content_async([system_prompt, pil_image])
+                response = await asyncio.wait_for(
+                    model.generate_content_async([system_prompt, pil_image]),
+                    timeout=8.0,
+                )
                 raw_text = response.text.strip()
 
                 # Clean markdown backticks if present
@@ -114,7 +118,10 @@ class GeminiAIService:
                     "Return ONLY JSON."
                 )
                 model = genai.GenerativeModel("gemini-1.5-flash")
-                response = await model.generate_content_async(system_prompt)
+                response = await asyncio.wait_for(
+                    model.generate_content_async(system_prompt),
+                    timeout=8.0,
+                )
                 raw_text = response.text.strip()
                 clean_json_str = self._clean_json_markdown(raw_text)
                 parsed = json.loads(clean_json_str)
@@ -135,17 +142,24 @@ class GeminiAIService:
 
     def _sanitize_parsed_result(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Ensures all necessary fields have valid fallback types."""
-        total = float(data.get("total_amount", 0.0))
+        total = float(data.get("total_amount", data.get("amount", 0.0)))
         participants = data.get("suggested_participants", [])
         if not participants:
             participants = ["You (Manya)", "Nuha", "Harnoor", "Harshita"]
 
         per_head = round(total / len(participants), 2) if participants else total
+        title = data.get("title") or data.get("item_name") or "Hostel Expense"
+        split_type = (data.get("split_type") or "equal").lower()
+        if split_type not in ("equal", "exact", "custom", "percentage"):
+            split_type = "equal"
 
         return {
-            "item_name": data.get("item_name") or "Hostel Expense",
+            "title": title,
+            "amount": total,
+            "item_name": title,
             "total_amount": total,
             "category": data.get("category") or "General",
+            "split_type": split_type,
             "paid_by": data.get("paid_by") or "You (Manya)",
             "payment_app": data.get("payment_app") or "Google Pay",
             "date": data.get("date") or datetime.utcnow().strftime("%Y-%m-%d"),
@@ -199,9 +213,12 @@ class GeminiAIService:
         per_head = round(total / len(participants), 2)
 
         return {
+            "title": item_name,
+            "amount": total,
             "item_name": item_name,
             "total_amount": total,
             "category": category,
+            "split_type": "equal",
             "paid_by": "You (Manya)",
             "payment_app": payment_app,
             "date": datetime.utcnow().strftime("%Y-%m-%d"),
@@ -221,9 +238,9 @@ class GeminiAIService:
         """
         lower = text.lower()
 
-        # Extract amount
-        amount_match = re.search(r'(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d{1,2})?)', text, re.IGNORECASE)
-        amount = float(amount_match.group(1)) if amount_match else 0.0
+        # Extract amount supporting Indian/standard comma formatting (e.g. ₹1,450 or Rs. 1200.50)
+        amount_match = re.search(r'(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d{1,2})?)', text, re.IGNORECASE)
+        amount = float(amount_match.group(1).replace(",", "")) if amount_match else 0.0
 
         # Category
         category = "General"
@@ -235,12 +252,21 @@ class GeminiAIService:
             category = "Blinkit"
         elif "instamart" in lower or "zepto" in lower:
             category = "Instamart"
+        elif "grocer" in lower or "sabzi" in lower or "milk" in lower:
+            category = "Groceries"
         elif "wifi" in lower or "airtel" in lower or "internet" in lower:
             category = "Airtel Wi-Fi"
         elif "electricity" in lower or "bill" in lower:
             category = "Electricity"
-        elif "mess" in lower or "canteen" in lower or "chai" in lower or "maggi" in lower:
+        elif "mess" in lower or "canteen" in lower or "chai" in lower or "dinner" in lower or "lunch" in lower:
             category = "Hostel Mess"
+
+        # Split type detection
+        split_type = "equal"
+        if "percent" in lower or "%" in lower:
+            split_type = "percentage"
+        elif "exact" in lower or "custom" in lower:
+            split_type = "exact"
 
         # Payment app
         payment_app = "Google Pay"
@@ -272,23 +298,35 @@ class GeminiAIService:
         if "harshita" in lower and payer != "Harshita":
             participants.append("Harshita")
 
-        if "all" in lower or "equally" in lower or "4" in lower or "roomies" in lower:
+        count_match = re.search(r'among\s+(\d+)', lower)
+        if count_match:
+            n = max(1, min(int(count_match.group(1)), len(all_roomies)))
+            participants = all_roomies[:n]
+        elif "all" in lower or "equally" in lower or "4" in lower or "roomies" in lower or "roommates" in lower:
             participants = list(all_roomies)
         elif len(participants) == 1:
             participants.append("Nuha")
 
         per_head = round(amount / len(participants), 2) if participants else amount
+        title = f"{category} Split" if category != "General" else "Roomie Expense"
+        if "dinner" in lower:
+            title = "Dinner Split"
+        elif "grocer" in lower:
+            title = "Groceries Split"
 
         return {
-            "item_name": f"{category} Bill",
+            "title": title,
+            "amount": amount,
+            "item_name": title,
             "total_amount": amount,
             "category": category,
+            "split_type": split_type,
             "paid_by": payer,
             "payment_app": payment_app,
             "date": datetime.utcnow().strftime("%Y-%m-%d"),
             "suggested_participants": participants,
             "per_head": per_head,
-            "items": [],
+            "items": [{"name": title, "price": amount, "quantity": 1}] if amount > 0 else [],
             "notes": text,
             "ai_provider": "RoomiePay NLP Parser"
         }

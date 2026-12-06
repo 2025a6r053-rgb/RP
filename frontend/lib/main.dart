@@ -6,20 +6,44 @@ import 'screens/add_expense_screen.dart';
 import 'screens/settlement_screen.dart';
 import 'screens/ai_chat_screen.dart';
 import 'screens/upi_settle_screen.dart';
+import 'screens/analytics_screen.dart';
 import 'models/group_models.dart';
 import 'services/api_service.dart';
+import 'services/ui_feedback_service.dart';
 
-void main() {
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await ApiService.restoreSession();
   runApp(const RoomiePayApp());
 }
 
-class RoomiePayApp extends StatelessWidget {
+class RoomiePayApp extends StatefulWidget {
   final Widget? home;
   const RoomiePayApp({super.key, this.home});
 
   @override
+  State<RoomiePayApp> createState() => _RoomiePayAppState();
+}
+
+class _RoomiePayAppState extends State<RoomiePayApp> {
+  @override
+  void initState() {
+    super.initState();
+    ApiService.onUnauthorized = () {
+      final ctx = rootNavigatorKey.currentContext;
+      if (ctx != null && ctx.mounted) {
+        UiFeedbackService.showErrorToast(ctx, 'Session expired. Please sign in again.');
+        rootNavigatorKey.currentState?.pushNamedAndRemoveUntil('/login', (r) => false);
+      }
+    };
+  }
+
+  @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: rootNavigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'RoomiePay',
       theme: ThemeData(
@@ -29,7 +53,7 @@ class RoomiePayApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: home ?? const IntroScreen(),
+      home: widget.home ?? const IntroScreen(),
       routes: {
         '/intro': (context) => const IntroScreen(),
         '/login': (context) => const LoginScreen(),
@@ -37,6 +61,7 @@ class RoomiePayApp extends StatelessWidget {
         '/add-expense': (context) => const AddExpenseScreen(),
         '/settlement': (context) => const SettlementScreen(),
         '/ai-chat': (context) => const AiChatScreen(),
+        '/analytics': (context) => const AnalyticsScreen(),
       },
     );
   }
@@ -109,7 +134,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
         if (!mounted) return;
         setState(() {
           _isBackendConnected = true;
-          _backendStatus = 'FastAPI Server: Live Connected (localhost:8000)';
+          _backendStatus = 'FastAPI Server: Live Connected (${ApiService.baseUrl})';
           if (total != null) {
             selectedGroup = Group(
               id: selectedGroup.id,

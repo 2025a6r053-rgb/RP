@@ -1,52 +1,37 @@
 from datetime import datetime
-from typing import List, Optional
-from bson import ObjectId
-from fastapi import APIRouter, HTTPException, Query, status
+from typing import List, Dict, Any
+from fastapi import APIRouter, Depends, status
 
 from backend.database import (
     get_settlement_history_collection,
     get_groups_collection,
+    get_activity_collection,
     format_doc,
 )
 from backend.schemas import SettlementCreate, SettlementResponse
+from backend.utils.security import get_current_user, verify_room_membership
 
 router = APIRouter(prefix="/api/settle", tags=["Settlements"])
 
+
 @router.post("/", response_model=SettlementResponse, status_code=status.HTTP_201_CREATED)
-async def log_settlement(settlement_in: SettlementCreate):
+async def log_settlement(
+    settlement_in: SettlementCreate,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     """
-    Log settlement payment between roomies (e.g., Manya to Nuha, or Nuha to Manya).
-    
-    When a settlement payment occurs:
-    - Payer ('from_user') sends 'amount' to 'to_user'.
-    - 'from_user' balance increases by +amount (debt is cleared/reduced).
-    - 'to_user' balance decreases by -amount (they received what they were owed).
-    - Settlement is logged in 'settlement_history'.
+    Log settlement payment between roomies and update balances in MongoDB.
     """
+    group = await verify_room_membership(settlement_in.group_id, current_user["name"])
     settlement_col = get_settlement_history_collection()
     groups_col = get_groups_collection()
 
-    # Find the group
-    group_query = (
-        {"_id": ObjectId(settlement_in.group_id)}
-        if ObjectId.is_valid(settlement_in.group_id)
-        else {"_id": settlement_in.group_id}
-    )
-    group = await groups_col.find_one(group_query)
-    if not group:
-        group = await groups_col.find_one({"id": settlement_in.group_id})
-    if not group:
-        raise HTTPException(status_code=404, detail="Group not found for settlement")
-
-    # Update group balances
-    current_balances = group.get("balances", {})
+    current_balances = dict(group.get("balances", {}))
     from_user = settlement_in.from_user
     to_user = settlement_in.to_user
     amt = settlement_in.amount
 
-    # Increase payer's balance (settling their negative balance/debt)
     current_balances[from_user] = round(current_balances.get(from_user, 0.0) + amt, 2)
-    # Decrease receiver's balance (they have received their credit)
     current_balances[to_user] = round(current_balances.get(to_user, 0.0) - amt, 2)
 
     await groups_col.update_one(
@@ -59,7 +44,6 @@ async def log_settlement(settlement_in: SettlementCreate):
         }
     )
 
-    # Insert settlement history
     settlement_doc = {
         "group_id": str(group["_id"]),
         "from_user": settlement_in.from_user,
@@ -75,14 +59,38 @@ async def log_settlement(settlement_in: SettlementCreate):
     result = await settlement_col.insert_one(settlement_doc)
     settlement_doc["id"] = str(result.inserted_id)
 
+    try:
+        act_col = get_activity_collection()
+        await act_col.insert_one({
+            "group_id": str(group["_id"]),
+            "type": "settled",
+            "title": f"Debt Settled: {settlement_in.from_user} ➔ {settlement_in.to_user}",
+            "description": f"Paid ₹{settlement_in.amount:.0f} via {settlement_in.payment_method or 'UPI Direct'}",
+            "amount": settlement_in.amount,
+            "actor": settlement_in.from_user,
+            "target": settlement_in.to_user,
+            "metadata": {"to_upi": settlement_in.to_upi, "ref": settlement_in.reference_id},
+            "created_at": datetime.utcnow(),
+        })
+    except Exception:
+        pass
+
     return SettlementResponse(**format_doc(settlement_doc))
 
+
 @router.get("/{group_id}", response_model=List[SettlementResponse])
-async def get_settlement_history(group_id: str):
+async def get_settlement_history(
+    group_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     """Fetch settlement history for a group."""
+    group = await verify_room_membership(group_id, current_user["name"])
+    group_id_str = str(group["_id"])
     settlement_col = get_settlement_history_collection()
-    cursor = settlement_col.find({"group_id": group_id}).sort("created_at", -1)
-    
+    cursor = settlement_col.find(
+        {"group_id": {"$in": [group_id_str, group.get("name"), group_id]}}
+    ).sort("created_at", -1)
+
     history = []
     async for doc in cursor:
         history.append(SettlementResponse(**format_doc(doc)))

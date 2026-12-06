@@ -1,21 +1,30 @@
 import logging
+import os
+import sys
 from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+
+# Ensure repo root is on sys.path so `uvicorn main:app` works from inside `backend/` as well as root
+_current_dir = os.path.dirname(os.path.abspath(__file__))
+_parent_dir = os.path.dirname(_current_dir)
+if _parent_dir not in sys.path:
+    sys.path.insert(0, _parent_dir)
 
 from backend.config import settings
 from backend.database import (
     connect_to_mongo,
     close_mongo_connection,
+    db_instance,
     get_database,
     get_groups_collection,
     get_expenses_collection,
     get_settlement_history_collection,
     get_users_collection,
 )
-from backend.routers import expenses, groups, settlements, insights, users, ai_router
+from backend.utils.security import hash_password
+from backend.routers import expenses, groups, settlements, insights, users, ai_router, recurring, activity, payments
 
 # Configure logging
 logging.basicConfig(
@@ -39,11 +48,12 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS Middleware configured for Flutter Web frontend (localhost on any port) & production origins
+# CORS Middleware configured via .env (supporting http://localhost:* and *.vercel.app)
+_cors_origins = settings.CORS_ORIGINS if "*" not in settings.CORS_ORIGINS else []
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origins=_cors_origins,
+    allow_origin_regex=settings.CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -52,10 +62,18 @@ app.add_middleware(
 # Include API Routers
 app.include_router(expenses.router)
 app.include_router(groups.router)
+app.include_router(groups.rooms_api_router)
+app.include_router(groups.rooms_router)
 app.include_router(settlements.router)
 app.include_router(insights.router)
 app.include_router(users.router)
+app.include_router(users.auth_router)
 app.include_router(ai_router.router)
+app.include_router(ai_router.alt_router)
+app.include_router(recurring.router)
+app.include_router(activity.router)
+app.include_router(payments.router)
+app.include_router(payments.alt_router)
 
 @app.get("/", tags=["Health"])
 async def root():
@@ -72,19 +90,22 @@ async def health_check():
     """Verify backend and MongoDB Atlas connectivity."""
     db = get_database()
     db_connected = False
-    message = "MongoDB Atlas is not connected yet. Please update MONGODB_URI in backend/.env"
+    message = "Running with resilient in-memory database fallback"
 
-    if db is not None:
+    if db is not None and not db_instance.is_fallback and hasattr(db, "client"):
         try:
             await db.client.admin.command('ping')
             db_connected = True
             message = f"Connected to MongoDB Atlas ({settings.DATABASE_NAME})"
         except Exception as e:
             message = f"MongoDB connection error: {str(e)}"
+    elif db_instance.is_fallback:
+        message = "Using resilient local in-memory database fallback (MongoDB Atlas offline)"
 
     return {
         "status": "healthy" if db_connected else "degraded",
         "mongodb_connected": db_connected,
+        "fallback_mode": db_instance.is_fallback,
         "database_name": settings.DATABASE_NAME,
         "detail": message,
         "timestamp": datetime.utcnow().isoformat()
@@ -102,11 +123,12 @@ async def seed_demo_data():
     settle_col = get_settlement_history_collection()
 
     # Seed Users
+    default_pw_hash = hash_password("Roomie@2026")
     roommates = [
-        {"name": "You (Manya)", "upi_id": "manya.sharma@oksbi", "email": "manya@example.com"},
-        {"name": "Nuha", "upi_id": "nuha.khan@okaxis", "email": "nuha@example.com"},
-        {"name": "Harnoor", "upi_id": "harnoor.kaur@okhdfcbank", "email": "harnoor@example.com"},
-        {"name": "Harshita", "upi_id": "harshita.v@okicici", "email": "harshita@example.com"},
+        {"name": "You (Manya)", "upi_id": "manya.sharma@oksbi", "email": "manya.sharma@hostel.edu", "hashed_password": default_pw_hash},
+        {"name": "Nuha", "upi_id": "nuha.khan@okaxis", "email": "nuha@example.com", "hashed_password": default_pw_hash},
+        {"name": "Harnoor", "upi_id": "harnoor.kaur@okhdfcbank", "email": "harnoor@example.com", "hashed_password": default_pw_hash},
+        {"name": "Harshita", "upi_id": "harshita.v@okicici", "email": "harshita@example.com", "hashed_password": default_pw_hash},
     ]
     for r in roommates:
         await users_col.update_one(
@@ -119,6 +141,7 @@ async def seed_demo_data():
     member_names = ["You (Manya)", "Nuha", "Harnoor", "Harshita"]
     group_doc = {
         "name": "Room 304 Flatmates",
+        "room_code": "RM304X",
         "category": "Hostel/Flat",
         "members": member_names,
         "total_expense": 4200.0,

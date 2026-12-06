@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:roomie_pay/main.dart';
 import 'package:roomie_pay/screens/settlement_screen.dart';
 import 'package:roomie_pay/screens/upi_settle_screen.dart';
+import 'package:roomie_pay/screens/add_expense_screen.dart';
+import 'package:roomie_pay/screens/home_screen.dart';
 
 void main() {
   testWidgets('App flow from IntroScreen to LoginScreen to HomeScreen', (WidgetTester tester) async {
@@ -56,7 +58,7 @@ void main() {
 
     expect(find.text('Debt Settlements'), findsOneWidget);
     expect(find.text('Debts You Need to Pay'), findsOneWidget);
-    expect(find.text('Pay via UPI'), findsWidgets);
+    expect(find.text('Settle Up / Pay Now'), findsWidgets);
     expect(find.text('Roommates Who Owe You'), findsOneWidget);
   });
 
@@ -84,5 +86,34 @@ void main() {
     expect(find.text('Any UPI App'), findsOneWidget);
     expect(find.text('Show UPI QR'), findsOneWidget);
     expect(find.text('Mark Settled'), findsOneWidget);
+  });
+
+  testWidgets('AddExpenseScreen has AI Receipt Scanner (OCR) button and fields', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: AddExpenseScreen(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Add Expense'), findsOneWidget);
+    expect(find.text('AI Receipt Scanner (OCR)'), findsOneWidget);
+    expect(find.text('Scan Bill (OCR)'), findsOneWidget);
+    expect(find.text('Equal'), findsOneWidget);
+    expect(find.text('Exact ₹'), findsOneWidget);
+    expect(find.text('Percentage %'), findsOneWidget);
+  });
+
+  testWidgets('HomeScreen displays Recurring Bills with auto-split and due soon indicators', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: HomeScreen(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Recurring Bills & Rent'), findsOneWidget);
+    expect(find.text('Monthly Flat Rent'), findsWidgets);
+    expect(find.text('Airtel Xstream Fiber WiFi'), findsWidgets);
   });
 }

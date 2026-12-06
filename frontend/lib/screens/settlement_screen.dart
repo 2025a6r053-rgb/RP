@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:roomie_pay/screens/upi_settle_screen.dart';
+import '../services/export_service.dart';
+import '../services/api_service.dart';
 
 class SettlementScreen extends StatefulWidget {
   const SettlementScreen({super.key});
@@ -66,7 +68,52 @@ class _SettlementScreenState extends State<SettlementScreen> {
     },
   ];
 
-  void _markAsSettled(String payeeName, double amount) {
+  bool _isRefreshing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshBalancesFromBackend();
+  }
+
+  Future<void> _refreshBalancesFromBackend() async {
+    setState(() => _isRefreshing = true);
+    try {
+      await ApiService.ensureDemoSession();
+      final res = await ApiService.fetchRoomBalances('Room 304 Flatmates');
+      final debts = (res['simplified_debts'] as List<dynamic>?) ?? [];
+      if (mounted && debts.isNotEmpty) {
+        setState(() {
+          _settlementTransactions.clear();
+          int i = 1;
+          for (final d in debts) {
+            final from = d['from_user']?.toString() ?? 'Roomie';
+            final to = d['to_user']?.toString() ?? 'You (Manya)';
+            final amt = (d['amount'] as num?)?.toDouble() ?? 0.0;
+            final isYou = from.toLowerCase().contains('manya') || from.toLowerCase().contains('you');
+            _settlementTransactions.add({
+              'id': 'tx_live_${i++}',
+              'from': from,
+              'to': to,
+              'toUpi': d['to_upi']?.toString() ?? '${to.toLowerCase().replaceAll(' ', '')}@oksbi',
+              'amount': amt,
+              'isYouPayer': isYou,
+              'status': 'Pending',
+              'reason': 'Simplified room balance',
+              'toAvatar': (isYou ? to : from)[0].toUpperCase(),
+              'toColor': isYou ? Colors.indigo : Colors.teal,
+            });
+          }
+        });
+      }
+    } catch (_) {
+      // Keep default local balances when offline
+    } finally {
+      if (mounted) setState(() => _isRefreshing = false);
+    }
+  }
+
+  void _markAsSettled(String payeeName, double amount, {bool alreadyVerified = false}) {
     setState(() {
       _settlementTransactions.removeWhere(
         (tx) => tx['to'] == payeeName && (tx['amount'] as num) == amount,
@@ -75,17 +122,31 @@ class _SettlementScreenState extends State<SettlementScreen> {
         'party': payeeName,
         'amount': amount,
         'date': 'Just now',
-        'method': 'UPI Direct',
-        'note': 'Manually marked settled',
+        'method': alreadyVerified ? 'Razorpay UPI (Verified)' : 'UPI Direct',
+        'note': alreadyVerified ? 'Verified via Payment Gateway' : 'Manually marked settled',
       });
     });
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Settlement with $payeeName recorded successfully!'),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    if (!alreadyVerified) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Settlement with $payeeName recorded successfully!'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+
+      // Sync manual mark-paid with backend asynchronously
+      ApiService.settleDebt(
+        groupId: 'Room 304 Flatmates',
+        fromUser: 'You (Manya)',
+        toUser: payeeName,
+        amount: amount,
+        paymentMethod: 'UPI Direct',
+        notes: 'Settled via RoomiePay',
+      ).then((_) => _refreshBalancesFromBackend()).catchError((_) {});
+    } else {
+      _refreshBalancesFromBackend();
+    }
   }
 
   @override
@@ -107,6 +168,26 @@ class _SettlementScreenState extends State<SettlementScreen> {
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.share_rounded),
+            tooltip: 'Share Summary (WhatsApp & PDF)',
+            onPressed: () {
+              ExportService.showSummaryModal(
+                context: context,
+                groupName: 'Room 304 Flatmates',
+                totalExpense: 4200.0,
+                expenses: [],
+                debts: _settlementTransactions,
+                balances: {
+                  'You (Manya)': 1170.0,
+                  'Nuha': -850.0,
+                  'Harshita': -800.0,
+                  'Harnoor': 480.0,
+                },
+                upiId: 'manya.sharma@oksbi',
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.info_outline_rounded),
             tooltip: 'About Net Simplification',
@@ -388,9 +469,9 @@ class _SettlementScreenState extends State<SettlementScreen> {
                       ),
                     ),
                     icon: const Icon(Icons.bolt_rounded),
-                    label: const Text(
-                      'Pay via UPI',
-                      style: TextStyle(fontWeight: FontWeight.bold),
+                    label: Text(
+                      _isRefreshing ? 'Syncing...' : 'Settle Up / Pay Now',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                     onPressed: () async {
                       final result = await Navigator.push<Map<String, dynamic>>(
@@ -405,7 +486,11 @@ class _SettlementScreenState extends State<SettlementScreen> {
                         ),
                       );
                       if (result != null && result['settled'] == true) {
-                        _markAsSettled(toName, amount);
+                        _markAsSettled(
+                          toName,
+                          amount,
+                          alreadyVerified: result['verified'] == true,
+                        );
                       }
                     },
                   ),

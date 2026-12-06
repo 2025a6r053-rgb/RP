@@ -8,6 +8,65 @@ class OfflineStorageService {
   static const String _keyThemeMode = 'roomiepay_is_dark_theme';
   static const String _keyOfflineQueue = 'roomiepay_offline_sync_queue';
   static const String _keyLastSync = 'roomiepay_last_sync_time_';
+  static const String _keyAuthToken = 'roomiepay_jwt_token';
+  static const String _keyCurrentUser = 'roomiepay_current_user';
+
+  /// Save JWT access token safely across web & mobile storage
+  static Future<void> saveAuthToken(String token) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyAuthToken, token);
+    } catch (e) {
+      debugPrint('[OfflineStorage] Web/Mobile storage warning saving token: $e');
+    }
+  }
+
+  /// Retrieve stored JWT access token
+  static Future<String?> getAuthToken() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString(_keyAuthToken);
+      return (token != null && token.isNotEmpty) ? token : null;
+    } catch (e) {
+      debugPrint('[OfflineStorage] Error reading auth token: $e');
+      return null;
+    }
+  }
+
+  /// Save logged-in user profile map
+  static Future<void> saveCurrentUser(Map<String, dynamic> user) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyCurrentUser, jsonEncode(user));
+    } catch (e) {
+      debugPrint('[OfflineStorage] Error saving user profile: $e');
+    }
+  }
+
+  /// Retrieve cached user profile map
+  static Future<Map<String, dynamic>?> getCurrentUser() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final str = prefs.getString(_keyCurrentUser);
+      if (str != null && str.isNotEmpty) {
+        return Map<String, dynamic>.from(jsonDecode(str) as Map);
+      }
+    } catch (e) {
+      debugPrint('[OfflineStorage] Error reading user profile: $e');
+    }
+    return null;
+  }
+
+  /// Clear JWT token and user profile on logout / 401
+  static Future<void> clearAuthSession() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_keyAuthToken);
+      await prefs.remove(_keyCurrentUser);
+    } catch (e) {
+      debugPrint('[OfflineStorage] Error clearing auth session: $e');
+    }
+  }
 
   /// Save full group expenses payload to local cache
   static Future<void> saveGroupExpenses(String groupId, Map<String, dynamic> data) async {
@@ -131,6 +190,55 @@ class OfflineStorageService {
       }
     } catch (_) {}
     return [];
+  }
+
+  static const String _keyRecurringBills = 'roomiepay_recurring_bills_';
+  static const String _keyActivityFeed = 'roomiepay_activity_feed_';
+
+  /// Save recurring bills
+  static Future<void> saveRecurringBills(String groupId, List<dynamic> bills) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('$_keyRecurringBills$groupId', jsonEncode(bills));
+    } catch (e) {
+      debugPrint('[OfflineStorage] Error saving recurring bills: $e');
+    }
+  }
+
+  /// Get cached recurring bills
+  static Future<List<Map<String, dynamic>>?> getCachedRecurringBills(String groupId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final str = prefs.getString('$_keyRecurringBills$groupId');
+      if (str != null && str.isNotEmpty) {
+        final decoded = jsonDecode(str) as List<dynamic>;
+        return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Save activity feed
+  static Future<void> saveActivityFeed(String groupId, List<dynamic> feed) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('$_keyActivityFeed$groupId', jsonEncode(feed));
+    } catch (e) {
+      debugPrint('[OfflineStorage] Error saving activity feed: $e');
+    }
+  }
+
+  /// Get cached activity feed
+  static Future<List<Map<String, dynamic>>?> getCachedActivityFeed(String groupId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final str = prefs.getString('$_keyActivityFeed$groupId');
+      if (str != null && str.isNotEmpty) {
+        final decoded = jsonDecode(str) as List<dynamic>;
+        return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// Clear the offline queue after syncing

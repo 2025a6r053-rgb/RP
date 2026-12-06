@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:roomie_pay/screens/home_screen.dart';
+import '../services/api_service.dart';
+import '../services/ui_feedback_service.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -14,17 +16,22 @@ class _LoginScreenState extends State<LoginScreen> {
       TextEditingController(text: 'manya.sharma@hostel.edu');
   final TextEditingController _passwordController =
       TextEditingController(text: 'Roomie@2026');
+  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _upiController = TextEditingController();
   bool _obscurePassword = true;
   bool _isLoading = false;
+  bool _isSignUpMode = false;
 
   @override
   void dispose() {
     _identifierController.dispose();
     _passwordController.dispose();
+    _nameController.dispose();
+    _upiController.dispose();
     super.dispose();
   }
 
-  void _handleLogin() {
+  Future<void> _handleLogin() async {
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -33,37 +40,73 @@ class _LoginScreenState extends State<LoginScreen> {
       _isLoading = true;
     });
 
-    Future.delayed(const Duration(milliseconds: 600), () {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
-        Navigator.pushAndRemoveUntil(
-          context,
-          MaterialPageRoute(builder: (context) => const HomeScreen()),
-          (route) => false,
+    try {
+      if (_isSignUpMode) {
+        await ApiService.register(
+          name: _nameController.text.trim(),
+          email: _identifierController.text.trim(),
+          upiId: _upiController.text.trim().isNotEmpty ? _upiController.text.trim() : null,
+          password: _passwordController.text,
+        );
+      } else {
+        await ApiService.login(
+          emailOrName: _identifierController.text.trim(),
+          password: _passwordController.text,
         );
       }
-    });
+
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      UiFeedbackService.showSuccessToast(
+        context,
+        _isSignUpMode
+            ? 'Welcome to RoomiePay, ${_nameController.text.trim()}!'
+            : 'Signed in as ${ApiService.currentUserName}',
+      );
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (context) => const HomeScreen()),
+        (route) => false,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+
+      // Graceful local offline entry if backend server isn't reachable (401 still blocks invalid credentials)
+      if (e is ApiException && e.statusCode == 401) {
+        UiFeedbackService.showErrorToast(context, e.message);
+        return;
+      }
+
+      UiFeedbackService.showInfoToast(
+        context,
+        'Backend unreachable — entering RoomiePay in local offline mode.',
+      );
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (context) => const HomeScreen()),
+        (route) => false,
+      );
+    }
   }
 
-  void _handleGoogleLogin() {
+  Future<void> _handleGoogleLogin() async {
     setState(() {
       _isLoading = true;
     });
 
-    Future.delayed(const Duration(milliseconds: 700), () {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
-        Navigator.pushAndRemoveUntil(
-          context,
-          MaterialPageRoute(builder: (context) => const HomeScreen()),
-          (route) => false,
-        );
-      }
-    });
+    await ApiService.ensureDemoSession();
+
+    if (mounted) {
+      setState(() {
+        _isLoading = false;
+      });
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (context) => const HomeScreen()),
+        (route) => false,
+      );
+    }
   }
 
   @override
@@ -109,7 +152,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
                     // Header
                     Text(
-                      'Welcome Back, Manya 👋',
+                      _isSignUpMode ? 'Create Roomie Account' : 'Welcome Back, Manya 👋',
                       style: theme.textTheme.headlineSmall?.copyWith(
                         fontWeight: FontWeight.bold,
                         letterSpacing: -0.5,
@@ -117,12 +160,68 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Log in to your account to view flat expenses, settle up with Nuha, Harnoor, & Harshita, and manage survival money.',
+                      _isSignUpMode
+                          ? 'Sign up to join your hostel room via invite code and split bills transparently.'
+                          : 'Log in to your account to view flat expenses, settle up with Nuha, Harnoor, & Harshita, and manage survival money.',
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: colorScheme.onSurfaceVariant,
                       ),
                     ),
-                    const SizedBox(height: 28),
+                    const SizedBox(height: 24),
+
+                    if (_isSignUpMode) ...[
+                      Text(
+                        'Full Name',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: _nameController,
+                        textCapitalization: TextCapitalization.words,
+                        decoration: InputDecoration(
+                          hintText: 'e.g. Manya Sharma',
+                          prefixIcon: const Icon(Icons.person_outline_rounded, size: 20),
+                          filled: true,
+                          fillColor: colorScheme.surfaceContainerLow,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(color: colorScheme.outlineVariant),
+                          ),
+                        ),
+                        validator: (val) {
+                          if (_isSignUpMode && (val == null || val.trim().isEmpty)) {
+                            return 'Please enter your name';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        'UPI ID (Optional)',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: _upiController,
+                        decoration: InputDecoration(
+                          hintText: 'e.g. manya@oksbi',
+                          prefixIcon: const Icon(Icons.qr_code_rounded, size: 20),
+                          filled: true,
+                          fillColor: colorScheme.surfaceContainerLow,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(color: colorScheme.outlineVariant),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                    ],
 
                     // Email / Phone field
                     Text(
@@ -240,9 +339,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                   color: Colors.white,
                                 ),
                               )
-                            : const Text(
-                                'Login',
-                                style: TextStyle(
+                            : Text(
+                                _isSignUpMode ? 'Create Account' : 'Login',
+                                style: const TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.bold,
                                 ),
@@ -341,12 +440,12 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     const SizedBox(height: 16),
 
-                    // Sign Up Link
+                    // Sign Up / Login Toggle Link
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Text(
-                          "Don't have an account? ",
+                          _isSignUpMode ? 'Already have an account? ' : "Don't have an account? ",
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: colorScheme.onSurfaceVariant,
                           ),
@@ -357,16 +456,13 @@ class _LoginScreenState extends State<LoginScreen> {
                             padding: EdgeInsets.zero,
                           ),
                           onPressed: () {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('New roomie registration is open! Fill your hostel details.'),
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
+                            setState(() {
+                              _isSignUpMode = !_isSignUpMode;
+                            });
                           },
-                          child: const Text(
-                            'Sign Up',
-                            style: TextStyle(fontWeight: FontWeight.bold),
+                          child: Text(
+                            _isSignUpMode ? 'Log In' : 'Sign Up',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
                         ),
                       ],

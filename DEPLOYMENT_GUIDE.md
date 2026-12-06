@@ -115,19 +115,38 @@ Deployment complete hone par Firebase aapko live URL provide karega:
 
 ### Option B: Vercel (1-Click Deployment)
 
+Vercel provides blazing-fast global edge hosting for the RoomiePay Flutter Web single-page application. Clean SPA rewrites are already configured in [frontend/vercel.json](file:///c:/Users/Manya%20Sharma/Desktop/RoomiePay/frontend/vercel.json) and [vercel.json](file:///c:/Users/Manya%20Sharma/Desktop/RoomiePay/vercel.json).
+
+#### Deployment Workflow:
 1. [Vercel.com](https://vercel.com) par login karein.
 2. Click **Add New Project** -> Select `RoomiePay` GitHub repo.
-3. Settings:
-   - **Framework Preset:** Other
+3. Configure Project Settings:
+   - **Framework Preset:** `Other`
    - **Root Directory:** `frontend`
-   - **Build Command:** `flutter build web --release --dart-define=API_URL=https://roomiepay-backend.onrender.com`
+   - **Build Command:** `bash vercel-build.sh` (ya pre-built folder ke case me `flutter build web --release --dart-define=API_URL=https://roomiepay-backend.onrender.com`)
    - **Output Directory:** `build/web`
-4. Click **Deploy**. Vercel will give you:
-👉 `https://roomiepay.vercel.app`
+4. **Environment Variables on Vercel:**
+   | Key | Value |
+   | :--- | :--- |
+   | `API_URL` | `https://roomiepay-backend.onrender.com` |
+5. Click **Deploy**. Vercel will generate your live production URL:
+   👉 `https://roomiepay.vercel.app`
 
 ---
 
-## 3️⃣ Automatic Host Detection (How it Works)
+## 3️⃣ Advanced Features Checklist (Prompts 6–10)
+
+| Feature | Description | Implementation Details |
+| :--- | :--- | :--- |
+| **Recurring Bills & Rent** | Monthly rent (₹20,000), WiFi (₹1,200), electricity (₹2,400), maid/cook (₹4,000) | Due day tracker, **"Due Soon"** badge, auto-split per roommate, "+ Add Bill" dialog |
+| **Receipt Scanning (OCR)** | Instant receipt extraction using Gemini AI Vision | **"Scan Bill"** button inside Add Expense modal pre-fills items, total amount, category & payer |
+| **Activity Feed & History** | Audit log of all flat transactions | Tracks added, edited, and settled expenses with relative timestamps & **"Mark as Settled"** button |
+| **Export Monthly Summary** | 1-Tap WhatsApp, CSV, & PDF statement | WhatsApp formatted text, direct Excel/CSV download, and printable statement preview |
+| **Production Ready** | Responsive UI, loading skeletons & toasts | Mobile friendly down to 320px width, `SkeletonPlaceholder`, `UiFeedbackService`, and Vercel configs |
+
+---
+
+## 4️⃣ Automatic Host Detection (How it Works)
 
 RoomiePay ke [api_service.dart](file:///c:/Users/Manya%20Sharma/Desktop/RoomiePay/frontend/lib/services/api_service.dart) me smart auto-detection configured hai:
 
